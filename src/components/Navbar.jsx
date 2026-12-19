@@ -54,9 +54,9 @@ export default function Navbar({ variant = 'full' }) {
         {/* Logo */}
         <Link to="/" className="logo">
           <div className="logo-badge">
-            <img src="/images/logo.png" alt="logo" width={30} />
+            <img src="/images/logo.png" alt="Urban Sync logo" width={30} />
           </div>
-          Civic<span className='em'>Pulse</span>
+          Urban<span className='em'>Sync</span>
         </Link>
 
         {/* Desktop nav links — hidden on mobile */}

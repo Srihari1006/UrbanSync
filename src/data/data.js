@@ -29,18 +29,20 @@ export const STATUS_CLASS = {
 
 export const ANALYTICS_SEED = []
 
+const API_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5000').replace(/\/+$/, '')
+
 export async function getStoredComplaints() {
-  const res = await fetch("https://civicpulse-yus3.onrender.com/complaints")
+  const res = await fetch(`${API_URL}/complaints`)
   return await res.json()
 }
 
 export async function getAllComplaints() {
-  const res = await fetch("https://civicpulse-yus3.onrender.com/complaints");
+  const res = await fetch(`${API_URL}/complaints`);
   return await res.json();
 }
 
 export async function createComplaint(data) {
-  const res = await fetch("https://civicpulse-yus3.onrender.com/complaints", {
+  const res = await fetch(`${API_URL}/complaints`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json"
@@ -51,7 +53,7 @@ export async function createComplaint(data) {
 }
 
 export async function saveComplaint(id, update) {
-  const res = await fetch(`https://civicpulse-yus3.onrender.com/complaints/${id}`, {
+  const res = await fetch(`${API_URL}/complaints/${id}`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(update)

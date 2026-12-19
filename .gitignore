@@ -3,3 +3,14 @@ dist
 
 .env
 backend/.env
+src/backend/.env
+
+# Computer Vision datasets, weights, and Python artifacts
+src/cv/datasets/
+src/cv/weights/
+src/cv/runs/
+*.pt
+*.onnx
+*.zip
+__pycache__/
+.venv/

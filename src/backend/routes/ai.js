@@ -1,8 +1,28 @@
 import express from "express";
 import dotenv from "dotenv";
+import multer from "multer";
 import Anthropic from "@anthropic-ai/sdk";
-import { classifyComplaint, compareDuplicateCandidates } from "../services/geminiService.js";
+import {
+  ALLOWED_IMAGE_MIME_TYPES,
+  MAX_IMAGE_BYTES,
+  analyzeCivicImage,
+  classifyComplaint,
+  compareDuplicateCandidates,
+} from "../services/geminiService.js";
 dotenv.config();
+
+const uploadMemoryImage = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_IMAGE_BYTES },
+  fileFilter: (req, file, cb) => {
+    if (ALLOWED_IMAGE_MIME_TYPES.includes(String(file.mimetype || "").toLowerCase())) {
+      return cb(null, true);
+    }
+    const err = new Error("Unsupported image type. Allowed: image/jpeg, image/png, image/webp.");
+    err.statusCode = 400;
+    return cb(err);
+  },
+});
 
 const router = express.Router();
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
@@ -162,6 +182,51 @@ router.post("/compare-duplicates", async (req, res) => {
     console.error("AI duplicate compare error:", err.message);
     res.status(500).json({ error: "Failed to compare duplicate candidates", detail: err.message });
   }
+});
+
+/* ── Gemini Vision Image Analysis (In-Memory, No Permanent Storage) ── */
+router.post("/analyze-image", (req, res) => {
+  uploadMemoryImage.single("image")(req, res, async (uploadErr) => {
+    if (uploadErr) {
+      const status = uploadErr.code === "LIMIT_FILE_SIZE" ? 400 : uploadErr.statusCode || 400;
+      const msg =
+        uploadErr.code === "LIMIT_FILE_SIZE"
+          ? "Image exceeds maximum allowed size of 5 MB."
+          : uploadErr.message;
+      return res.status(status).json({ error: msg });
+    }
+
+    try {
+      let buffer = req.file?.buffer;
+      let mimeType = req.file?.mimetype;
+
+      // Optional JSON base64 fallback for programmatic callers
+      if (!buffer && req.body?.imageBase64) {
+        const match = String(req.body.imageBase64).match(
+          /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/
+        );
+        if (match) {
+          mimeType = match[1];
+          buffer = Buffer.from(match[2], "base64");
+        } else {
+          mimeType = req.body.mimeType || "image/jpeg";
+          buffer = Buffer.from(String(req.body.imageBase64), "base64");
+        }
+      }
+
+      if (!buffer) {
+        return res.status(400).json({ error: 'Image file is required (form field "image").' });
+      }
+
+      const result = await analyzeCivicImage({ buffer, mimeType });
+      return res.json(result);
+    } catch (err) {
+      console.error("AI analyze-image error:", err.message);
+      return res
+        .status(err.statusCode || 500)
+        .json({ error: err.message || "Failed to analyze image" });
+    }
+  });
 });
 
 export default router;

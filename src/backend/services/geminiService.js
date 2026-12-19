@@ -40,7 +40,7 @@ const VALID_PRIORITIES = ['low', 'medium', 'high'];
 const VALID_SEVERITIES = ['low', 'medium', 'high', 'critical'];
 const VALID_MATCH_TYPES = ['exact_duplicate', 'possible_duplicate', 'distinct'];
 
-const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 
 function getClient(customClient) {
   if (customClient) return customClient;
@@ -408,5 +408,198 @@ Return ONLY valid JSON with exact keys:
       reason: `Duplicate comparison unavailable (${err.message}); flagged as distinct for manual review.`,
       source: 'fallback',
     };
+  }
+}
+
+export const ALLOWED_IMAGE_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
+
+export function validateImageBuffer(buffer, mimeType) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    const err = new Error('Uploaded image is empty.');
+    err.statusCode = 400;
+    throw err;
+  }
+  if (buffer.length > MAX_IMAGE_BYTES) {
+    const err = new Error('Image exceeds maximum allowed size of 5 MB.');
+    err.statusCode = 400;
+    throw err;
+  }
+  const normalizedMime = String(mimeType || '').toLowerCase();
+  if (!ALLOWED_IMAGE_MIME_TYPES.includes(normalizedMime)) {
+    const err = new Error('Unsupported image type. Allowed: image/jpeg, image/png, image/webp.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const isJpeg = buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  const isPng =
+    buffer.length >= 4 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47;
+  const isWebp =
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+
+  if (
+    (normalizedMime === 'image/jpeg' && !isJpeg) ||
+    (normalizedMime === 'image/png' && !isPng) ||
+    (normalizedMime === 'image/webp' && !isWebp)
+  ) {
+    const err = new Error('Invalid or corrupted image file contents.');
+    err.statusCode = 400;
+    throw err;
+  }
+}
+
+function buildVisionFallback(reason) {
+  return {
+    isCivicIssue: false,
+    issueDetected: 'Uncertain (AI vision unavailable)',
+    category: 'Other',
+    description: 'Unable to automatically verify civic issue from image; manual review required.',
+    recommendedDepartment: 'General Public Services Dept',
+    priority: 'medium',
+    confidence: 0.0,
+    visualEvidence: [],
+    needsHumanReview: true,
+    source: 'fallback',
+    fallbackReason: reason,
+  };
+}
+
+function validateVisionPayload(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Malformed Gemini Vision JSON: expected object');
+  }
+
+  const isCivicIssue = Boolean(parsed.isCivicIssue);
+  const confidence = clampConfidence(parsed.confidence, 0.4);
+  const visualEvidence = Array.isArray(parsed.visualEvidence)
+    ? parsed.visualEvidence.map((v) => String(v).trim()).filter(Boolean).slice(0, 6)
+    : [];
+
+  if (!isCivicIssue) {
+    const uncertain = confidence < 0.6;
+    return {
+      isCivicIssue: false,
+      issueDetected:
+        typeof parsed.issueDetected === 'string' && parsed.issueDetected.trim()
+          ? parsed.issueDetected.trim()
+          : 'No civic issue detected',
+      category: 'Other',
+      description:
+        typeof parsed.description === 'string' && parsed.description.trim()
+          ? parsed.description.trim()
+          : 'Image does not show a clear municipal civic issue.',
+      recommendedDepartment: 'General Public Services Dept',
+      priority: 'low',
+      confidence,
+      visualEvidence,
+      needsHumanReview: Boolean(parsed.needsHumanReview) || uncertain,
+      source: 'gemini_vision',
+    };
+  }
+
+  const category = CONTROLLED_CATEGORIES.includes(parsed.category) ? parsed.category : 'Other';
+  const recommendedDepartment = CONTROLLED_DEPARTMENTS.includes(parsed.recommendedDepartment)
+    ? parsed.recommendedDepartment
+    : CATEGORY_TO_DEPARTMENT[category] || 'General Public Services Dept';
+  const priority = VALID_PRIORITIES.includes(String(parsed.priority || '').toLowerCase())
+    ? String(parsed.priority).toLowerCase()
+    : 'medium';
+
+  const needsHumanReview = Boolean(parsed.needsHumanReview) || confidence < 0.6 || category === 'Other';
+
+  return {
+    isCivicIssue: true,
+    issueDetected:
+      typeof parsed.issueDetected === 'string' && parsed.issueDetected.trim()
+        ? parsed.issueDetected.trim()
+        : category,
+    category,
+    description:
+      typeof parsed.description === 'string' && parsed.description.trim()
+        ? parsed.description.trim()
+        : `Detected ${category} issue in uploaded image.`,
+    recommendedDepartment,
+    priority,
+    confidence,
+    visualEvidence,
+    needsHumanReview,
+    source: 'gemini_vision',
+  };
+}
+
+/**
+ * Analyzes an uploaded image using Google Gemini multimodal input (in-memory, no PII).
+ */
+export async function analyzeCivicImage({ buffer, mimeType }, options = {}) {
+  validateImageBuffer(buffer, mimeType);
+
+  const client = getClient(options.client);
+  if (!client) {
+    return buildVisionFallback('GEMINI_API_KEY not configured');
+  }
+
+  const prompt = `You are a municipal civic issue vision inspector for Urban Sync.
+Inspect the image carefully and determine whether it shows a real civic infrastructure or sanitation problem (such as potholes/road damage, garbage/waste accumulation, overflowing dustbins, water leakage, drainage blockage, damaged streetlights, or illegal construction).
+
+Important rules:
+- Do NOT assume every image contains a civic issue. Normal roads, indoor scenes, selfies, or unrelated objects must return "isCivicIssue": false.
+- If the image is blurry, dark, or ambiguous, set "confidence" below 0.6 and "needsHumanReview": true.
+- Do not invent certainty.
+
+Controlled Categories (choose EXACTLY ONE if isCivicIssue is true, else "Other"):
+${CONTROLLED_CATEGORIES.map((c) => `- ${c}`).join('\n')}
+
+Controlled Departments (choose EXACTLY ONE):
+${CONTROLLED_DEPARTMENTS.map((d) => `- ${d}`).join('\n')}
+
+Allowed priorities: "low", "medium", "high"
+
+Return ONLY valid JSON with exact keys:
+{
+  "isCivicIssue": <true|false>,
+  "issueDetected": "<short label e.g. Road Pothole, Garbage Pile, Normal Road, Unrelated Image>",
+  "category": "<controlled category>",
+  "description": "<1 concise sentence describing what is visible>",
+  "recommendedDepartment": "<controlled department>",
+  "priority": "<low|medium|high>",
+  "confidence": <number 0.0 to 1.0>,
+  "visualEvidence": ["<visible clue 1>", "<visible clue 2>"],
+  "needsHumanReview": <true|false>
+}`;
+
+  try {
+    const response = await generateWithRetry(
+      client,
+      {
+        model: options.model || DEFAULT_MODEL,
+        contents: [
+          prompt,
+          {
+            inlineData: {
+              data: buffer.toString('base64'),
+              mimeType,
+            },
+          },
+        ],
+        config: {
+          responseMimeType: 'application/json',
+          temperature: 0.1,
+        },
+      },
+      options.retryOptions
+    );
+
+    const parsed = parseJsonResponse(response.text);
+    return validateVisionPayload(parsed);
+  } catch (err) {
+    console.warn('Gemini vision error:', err.message);
+    return buildVisionFallback(err.message);
   }
 }

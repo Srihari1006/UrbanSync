@@ -98,7 +98,8 @@ function DetailModal({ complaint, onClose, onSave }) {
     async function fetchAI() {
       setAiLoading(true)
       try {
-        const res = await fetch('https://civicpulse-yus3.onrender.com/ai/assign-officer', {
+        const apiUrl = (import.meta.env.VITE_API_URL || 'http://localhost:5000').replace(/\/+$/, '')
+        const res = await fetch(`${apiUrl}/ai/assign-officer`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -350,7 +351,8 @@ function Dashboard({ onLogout }) {
     // Send SMS notification to citizen
     if (['In Progress', 'Resolved', 'Rejected'].includes(update.status) && base.phone) {
       try {
-        await fetch('https://civicpulse-yus3.onrender.com/notify/status', {
+        const apiUrl = (import.meta.env.VITE_API_URL || 'http://localhost:5000').replace(/\/+$/, '')
+        await fetch(`${apiUrl}/notify/status`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

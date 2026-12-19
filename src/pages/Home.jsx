@@ -73,7 +73,8 @@ export default function Home() {
   useEffect(() => {
     async function loadStats() {
       try {
-        const res = await fetch('https://civicpulse-yus3.onrender.com/complaints')
+        const apiUrl = (import.meta.env.VITE_API_URL || 'http://localhost:5000').replace(/\/+$/, '')
+        const res = await fetch(`${apiUrl}/complaints`)
         const data = await res.json()
         const total = data.length
         const resolved = data.filter(c => c.status === 'Resolved').length

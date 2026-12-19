@@ -5,10 +5,10 @@ dotenv.config();
 
 const router = express.Router();
 
-const client = twilio(
-  process.env.TWILIO_ACCOUNT_SID,
-  process.env.TWILIO_AUTH_TOKEN
-);
+function getTwilioClient() {
+  if (!process.env.TWILIO_ACCOUNT_SID || !process.env.TWILIO_AUTH_TOKEN) return null;
+  return twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
+}
 
 const VERIFY_SID = process.env.TWILIO_VERIFY_SID;
 
@@ -25,6 +25,10 @@ const MESSAGES = {
 
 router.post("/status", async (req, res) => {
   try {
+    const client = getTwilioClient();
+    if (!client) {
+      return res.json({ success: false, error: "Twilio SMS service not configured." });
+    }
     const { phone, complaintId, status, title, officer } = req.body;
 
     const messageFn = MESSAGES[status];

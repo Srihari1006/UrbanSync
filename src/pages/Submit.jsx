@@ -10,10 +10,24 @@ import { LuSiren } from "react-icons/lu"
 import { LuNotepadText } from "react-icons/lu"
 import { useTranslation } from '../i18n/translations'
 
+const API_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5000').replace(/\/+$/, '')
+
 const CATEGORIES = [
   '🚧 Roads','💧 Water Supply','🗑️ Sanitation','💡 Electricity',
   '🌳 Parks','🐀 Pest Control','🚦 Traffic','🏗️ Construction','📶 Other'
 ]
+
+const AI_CATEGORY_TO_PILL = {
+  'Road Damage': '🚧 Roads',
+  'Water Leakage': '💧 Water Supply',
+  'Garbage & Sanitation': '🗑️ Sanitation',
+  'Streetlight & Electrical': '💡 Electricity',
+  'Parks & Horticulture': '🌳 Parks',
+  'Pest Control': '🐀 Pest Control',
+  'Traffic & Signals': '🚦 Traffic',
+  'Illegal Construction': '🏗️ Construction',
+  'Other': '📶 Other',
+}
 
 function compressImage(dataUrl) {
   return new Promise((resolve) => {
@@ -46,6 +60,12 @@ export default function Submit() {
   const [otpLoading, setOtpLoading] = useState(false)
   const [photos, setPhotos]         = useState([])
   const [photoError, setPhotoError] = useState(false)
+  const [aiLoading, setAiLoading]   = useState(false)
+  const [aiResult, setAiResult]     = useState(null)
+  const [aiError, setAiError]       = useState('')
+  const [lastFile, setLastFile]     = useState(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [mergeInfo, setMergeInfo]   = useState(null)
   const [geocoding, setGeocoding]   = useState(false)
   const [step, setStep]             = useState(1)
   const [successId, setSuccessId]   = useState(null)
@@ -114,7 +134,7 @@ export default function Submit() {
     }
     setOtpLoading(true)
     try {
-      const res  = await fetch('https://civicpulse-yus3.onrender.com/otp/send', {
+      const res  = await fetch(`${API_URL}/otp/send`, {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
         body:    JSON.stringify({ phone: form.phone })
@@ -138,7 +158,7 @@ export default function Submit() {
   async function verifyOTP() {
     setOtpLoading(true)
     try {
-      const res  = await fetch('https://civicpulse-yus3.onrender.com/otp/verify', {
+      const res  = await fetch(`${API_URL}/otp/verify`, {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
         body:    JSON.stringify({ phone: form.phone, otp: otp.join('') })
@@ -168,8 +188,47 @@ export default function Submit() {
     if (e.key === 'Backspace' && !otp[idx] && idx > 0) document.querySelectorAll('.otp-digit')[idx-1]?.focus()
   }
 
+  async function analyzePhotoWithAI(file) {
+    if (!file) return
+    setAiLoading(true)
+    setAiError('')
+    try {
+      const fd = new FormData()
+      fd.append('image', file)
+      const res = await fetch(`${API_URL}/ai/analyze-image`, {
+        method: 'POST',
+        body: fd,
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        setAiError(data.error || 'Image analysis failed.')
+        setAiResult(null)
+        return
+      }
+      setAiResult(data)
+      if (data.isCivicIssue && data.category) {
+        const mappedPill = AI_CATEGORY_TO_PILL[data.category]
+        if (mappedPill) {
+          setCategory(prev => prev || mappedPill)
+        }
+        if (!data.needsHumanReview && ['low', 'medium', 'high'].includes(data.priority)) {
+          setPriority(data.priority)
+        }
+      }
+    } catch {
+      setAiError('Could not reach AI vision service. You can still submit manually.')
+      setAiResult(null)
+    } finally {
+      setAiLoading(false)
+    }
+  }
+
   function handlePhoto(e) {
     const files = Array.from(e.target.files).slice(0, 4 - photos.length)
+    if (files.length > 0 && !aiResult && !aiLoading) {
+      setLastFile(files[0])
+      analyzePhotoWithAI(files[0])
+    }
     files.forEach(file => {
       const reader = new FileReader()
       reader.onload = async ev => {
@@ -181,7 +240,17 @@ export default function Submit() {
     e.target.value = ''
     setPhotoError(false)
   }
-  function removePhoto(idx) { setPhotos(p => p.filter((_, i) => i !== idx)) }
+  function removePhoto(idx) {
+    setPhotos(p => {
+      const next = p.filter((_, i) => i !== idx)
+      if (next.length === 0) {
+        setAiResult(null)
+        setAiError('')
+        setLastFile(null)
+      }
+      return next
+    })
+  }
 
   function copyId() {
     navigator.clipboard?.writeText(successId).catch(() => {})
@@ -189,35 +258,11 @@ export default function Submit() {
   }
 
   async function handleSubmit() {
+    if (submitting) return
     // Check if user pinned location on map
     if (!form.lat || !form.lng) {
       toast.error('Please pin your location on the map first')
       return
-    }
-
-    // Check duplicate complaint — same category + same location
-    // Skip duplicate check for "Other" category since it covers misc issues
-    const isOther = category.includes('Other')
-    if (!isOther) {
-      try {
-        const all = await fetch('https://civicpulse-yus3.onrender.com/complaints').then(r => r.json())
-        const duplicate = all.find(c =>
-          c.category === category &&
-          Math.abs(parseFloat(c.lat) - parseFloat(form.lat)) < 0.001 &&
-          Math.abs(parseFloat(c.lng) - parseFloat(form.lng)) < 0.001 &&
-          c.status !== 'Resolved' &&
-          c.status !== 'Rejected'
-        )
-        if (duplicate) {
-          toast.warn(
-            `A "${category}" complaint already exists nearby (${duplicate.id}). Please check Track page before submitting again.`,
-            { autoClose: 7000 }
-          )
-          return
-        }
-      } catch (err) {
-        console.warn('Duplicate check failed, continuing...')
-      }
     }
 
     if (!form.name || !form.title || !form.area || !form.description || !category) {
@@ -233,27 +278,18 @@ export default function Submit() {
       return
     }
 
-    const id = 'CP-2026-' + Math.floor(1000 + Math.random()*9000)
     const complaintData = {
-      id, ...form,
+      ...form,
+      channel: 'web',
       category,
       department: getDepartment(category),
       priority,
       photos,
-      status:      'Pending',
-      officer:     '',
-      officerPhone:'',
-      date:        new Date().toISOString(),
-      updates: [{
-        status: 'Received',
-        time:   new Date().toISOString(),
-        note:   'Complaint registered successfully.',
-        done:   true
-      }]
     }
 
+    setSubmitting(true)
     try {
-      const res = await fetch('https://civicpulse-yus3.onrender.com/complaints', {
+      const res = await fetch(`${API_URL}/complaints`, {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
         body:    JSON.stringify(complaintData)
@@ -264,11 +300,14 @@ export default function Submit() {
         return
       }
       const data = await res.json()
+      setMergeInfo(data.merged ? data.masterComplaintId : null)
       setSuccessId(data.id)
       resetForm()
     } catch (err) {
       console.error('Submit error:', err)
       toast.error('Failed to submit. Is the backend running on port 5000?')
+    } finally {
+      setSubmitting(false)
     }
   }
 
@@ -276,6 +315,7 @@ export default function Submit() {
     setForm({ name:'', phone:'', email:'', title:'', description:'', area:'', landmark:'', lat:'', lng:'' })
     setCategory(''); setPriority('medium'); setOtp(['','','','','',''])
     setOtpSent(false); setOtpVerified(false); setPhotos([]); setPhotoError(false)
+    setAiResult(null); setAiError(''); setLastFile(null)
     if (markerRef.current) { leafletMap.current?.removeLayer(markerRef.current); markerRef.current = null }
   }
 
@@ -409,11 +449,71 @@ export default function Submit() {
               </div>
             ))}
           </div>
+
+          {aiLoading && (
+            <div className="ai-vision-status">
+              <div className="geocode-spinner" />
+              <span>Analyzing photo with Urban Sync AI Vision...</span>
+            </div>
+          )}
+
+          {aiError && !aiLoading && (
+            <div className="ai-vision-error">
+              <span>⚠️ {aiError}</span>
+              {lastFile && (
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  onClick={() => analyzePhotoWithAI(lastFile)}
+                >
+                  Retry Analysis
+                </button>
+              )}
+            </div>
+          )}
+
+          {aiResult && !aiLoading && (
+            <div className={`ai-vision-card ${aiResult.needsHumanReview || !aiResult.isCivicIssue ? 'uncertain' : ''}`}>
+              <div className="ai-vision-header">
+                <strong>🤖 AI Vision Analysis</strong>
+                <span className="ai-vision-conf">
+                  Confidence: {Math.round((aiResult.confidence || 0) * 100)}%
+                </span>
+              </div>
+
+              {!aiResult.isCivicIssue ? (
+                <div className="ai-vision-notice">
+                  No clear civic issue was identified in this photo. You can still select a category above and submit manually.
+                </div>
+              ) : aiResult.needsHumanReview ? (
+                <div className="ai-vision-notice">
+                  AI analysis is uncertain. Please review or correct the suggested category above before submitting.
+                </div>
+              ) : null}
+
+              <div className="ai-vision-grid">
+                <div><label>Detected Issue</label><span>{aiResult.issueDetected}</span></div>
+                <div><label>Suggested Category</label><span>{aiResult.category}</span></div>
+                <div><label>Recommended Dept</label><span>{aiResult.recommendedDepartment}</span></div>
+                <div><label>Suggested Priority</label><span style={{ textTransform: 'capitalize' }}>{aiResult.priority}</span></div>
+              </div>
+              <p className="ai-vision-desc">{aiResult.description}</p>
+              {aiResult.visualEvidence?.length > 0 && (
+                <div className="ai-vision-tags">
+                  {aiResult.visualEvidence.map((ev, i) => (
+                    <span key={i} className="ai-vision-tag">{ev}</span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="submit-row">
           <Link to="/" className="btn btn-outline">{t.cancel}</Link>
-          <button type="button" className="btn btn-primary" onClick={handleSubmit}>🚀 {t.submitComplaint}</button>
+          <button type="button" className="btn btn-primary" onClick={handleSubmit} disabled={submitting}>
+            {submitting ? 'Submitting...' : `🚀 ${t.submitComplaint}`}
+          </button>
         </div>
       </div>
 
@@ -430,7 +530,7 @@ export default function Submit() {
             </button>
             <div className="success-icon">✅</div>
             <h3>{t.complaintFiled}</h3>
-            <p>{t.registeredSucc}</p>
+            <p>{mergeInfo ? `Your report was linked to existing master case ${mergeInfo}.` : t.registeredSucc}</p>
             <div className="complaint-id-wrap">
               <div className="complaint-id">{successId}</div>
               <button className={`copy-btn${copied?' copied':''}`} onClick={copyId}>
