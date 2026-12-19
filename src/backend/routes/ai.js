@@ -1,6 +1,7 @@
 import express from "express";
 import dotenv from "dotenv";
 import Anthropic from "@anthropic-ai/sdk";
+import { classifyComplaint, compareDuplicateCandidates } from "../services/geminiService.js";
 dotenv.config();
 
 const router = express.Router();
@@ -123,6 +124,43 @@ Respond ONLY in this exact JSON format, no extra text:
       reason:         "Assigned based on department",
       estimatedHours: 48,
     });
+  }
+});
+
+/* ── Gemini Complaint Classification ── */
+router.post("/classify", async (req, res) => {
+  try {
+    const { title, description, area, landmark, categoryHint, photos } = req.body || {};
+    if (!description && !title) {
+      return res.status(400).json({ error: "Complaint description or title is required." });
+    }
+    const analysis = await classifyComplaint({
+      title,
+      description,
+      area,
+      landmark,
+      categoryHint,
+      photos,
+    });
+    res.json(analysis);
+  } catch (err) {
+    console.error("AI classify error:", err.message);
+    res.status(500).json({ error: "Failed to classify complaint", detail: err.message });
+  }
+});
+
+/* ── Gemini Duplicate Candidate Comparison ── */
+router.post("/compare-duplicates", async (req, res) => {
+  try {
+    const { newComplaint, existingComplaints } = req.body || {};
+    if (!newComplaint || (!newComplaint.description && !newComplaint.title)) {
+      return res.status(400).json({ error: "newComplaint with description or title is required." });
+    }
+    const result = await compareDuplicateCandidates(newComplaint, existingComplaints || []);
+    res.json(result);
+  } catch (err) {
+    console.error("AI duplicate compare error:", err.message);
+    res.status(500).json({ error: "Failed to compare duplicate candidates", detail: err.message });
   }
 });
 
